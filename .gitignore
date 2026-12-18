@@ -1,0 +1,54 @@
+# Python / FastAPI backend
+venv/
+.venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+uploads/
+backend/uploads/
+data/
+
+# Frontend / Node / Vite / TypeScript
+node_modules/
+build/
+dist/
+dist-ssr/
+.vite/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment, secrets & keys
+.env
+.env*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*secret*.json
+
+# OS, IDE & local workspace metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
+.antigravity/
+.idea/
+*.swp
+*.swo

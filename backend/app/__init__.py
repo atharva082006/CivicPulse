@@ -1,0 +1,1 @@
+"""CivicPulse FastAPI backend package."""
