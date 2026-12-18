@@ -3,7 +3,7 @@ import { MOCK_ISSUES, MOCK_REPORTS, MOCK_TIMELINES } from './mockData.js';
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '') || '/api';
 
-export const USE_MOCK = false;
+export const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
 
 export class ApiError extends Error {
   constructor(status, message) {

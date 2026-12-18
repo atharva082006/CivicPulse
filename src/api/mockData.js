@@ -1,6 +1,9 @@
 const daysAgo = (days) =>
   new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
+const assetUrl = (relativePath) =>
+  `${import.meta.env.BASE_URL}${relativePath.replace(/^\/+/, '')}`;
+
 const CATEGORY_DEPT = {
   pothole: 'Public Works',
   garbage: 'Sanitation',
@@ -29,7 +32,7 @@ export const MOCK_ISSUES = [
     age_days: 8.5,
     created_at: daysAgo(8.5),
     updated_at: daysAgo(0.4),
-    cover_image_url: '/src/assets/images/issue_pothole_road_1797575999571.jpg',
+    cover_image_url: assetUrl('src/assets/images/issue_pothole_road_1797575999571.jpg'),
   },
   {
     id: 'iss-klp-102',
@@ -49,7 +52,7 @@ export const MOCK_ISSUES = [
     age_days: 4.2,
     created_at: daysAgo(4.2),
     updated_at: daysAgo(0.2),
-    cover_image_url: '/src/assets/images/issue_water_leak_1797576001605.jpg',
+    cover_image_url: assetUrl('src/assets/images/issue_water_leak_1797576001605.jpg'),
   },
   {
     id: 'iss-klp-103',
@@ -69,7 +72,7 @@ export const MOCK_ISSUES = [
     age_days: 3.6,
     created_at: daysAgo(3.6),
     updated_at: daysAgo(0.8),
-    cover_image_url: '/src/assets/images/issue_garbage_overflow_1797576001459.jpg',
+    cover_image_url: assetUrl('src/assets/images/issue_garbage_overflow_1797576001459.jpg'),
   },
   {
     id: 'iss-klp-104',
@@ -89,7 +92,7 @@ export const MOCK_ISSUES = [
     age_days: 6.1,
     created_at: daysAgo(6.1),
     updated_at: daysAgo(1.0),
-    cover_image_url: '/src/assets/images/issue_drainage_clog_1797576001646.jpg',
+    cover_image_url: assetUrl('src/assets/images/issue_drainage_clog_1797576001646.jpg'),
   },
   {
     id: 'iss-klp-105',
