@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sqlite3
 import uuid
@@ -43,6 +44,7 @@ from .models import (
     DepartmentAnalyticsItem,
     HealthResponse,
     Issue,
+    IssueAffectedResponse,
     IssueDetailResponse,
     IssueSingleResponse,
     IssuesListResponse,
@@ -54,6 +56,7 @@ from .models import (
     ReportCreateResponse,
     ReportPreviewResponse,
     RoleEnum,
+    SeverityLabelEnum,
     StatusEnum,
     StatusUpdateRequest,
     UserPublic,
@@ -62,7 +65,8 @@ from .seed import init_db_and_seed
 
 ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ALLOWED_IMAGE_MIMES = {"image/jpeg", "image/png", "image/webp"}
-MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+MAX_UPLOAD_PHOTOS = 2
 
 
 @asynccontextmanager
@@ -177,7 +181,7 @@ def _resolution_days(created_at: str, updated_at: str) -> float:
         return 0.0
 
 
-async def _save_upload_image(image: UploadFile | None) -> str | None:
+async def _prepare_upload_image(image: UploadFile | None) -> tuple[Path, bytes, str] | None:
     if image is None or not image.filename:
         return None
     ext = Path(image.filename).suffix.lower()
@@ -196,14 +200,13 @@ async def _save_upload_image(image: UploadFile | None) -> str | None:
 
     content = await image.read()
     if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="Image exceeds 5MB maximum upload size")
+        raise HTTPException(status_code=413, detail="Each photo must be 2 MB or smaller.")
     if not content:
         return None
 
     filename = f"report-{uuid.uuid4()}{ext}"
     dest = settings.upload_dir / filename
-    dest.write_bytes(content)
-    return f"/uploads/{filename}"
+    return dest, content, f"/uploads/{filename}"
 
 
 @app.get("/health", response_model=HealthResponse, tags=["health"])
@@ -283,7 +286,7 @@ async def create_report(
     category: CategoryEnum = Form(...),
     lat: float = Form(...),
     lng: float = Form(...),
-    image: UploadFile | None = File(default=None),
+    image: list[UploadFile] | None = File(default=None),
     user: UserPublic | None = Depends(get_optional_user),
 ) -> ReportCreateResponse:
     cleaned_desc = description.strip()
@@ -291,7 +294,20 @@ async def create_report(
         raise HTTPException(status_code=422, detail="Description must be at least 5 characters")
     _validate_coordinates(lat, lng)
 
-    stored_image_path = await _save_upload_image(image)
+    upload_files = [f for f in (image or []) if f is not None and f.filename]
+    if len(upload_files) > MAX_UPLOAD_PHOTOS:
+        raise HTTPException(status_code=400, detail="You can attach up to 2 photos.")
+
+    prepared_images: list[tuple[Path, bytes, str]] = []
+    for f in upload_files:
+        prepared = await _prepare_upload_image(f)
+        if prepared is not None:
+            prepared_images.append(prepared)
+    for dest, content, _ in prepared_images:
+        dest.write_bytes(content)
+    stored_image_paths = [url_path for _, _, url_path in prepared_images]
+    stored_image_path = stored_image_paths[0] if stored_image_paths else None
+    stored_image_urls_json = json.dumps(stored_image_paths)
     now_iso = utc_now_iso()
     reporter_label = f"{user.name} ({user.role.value})" if user else "Citizen Intake"
 
@@ -349,10 +365,20 @@ async def create_report(
 
             conn.execute(
                 """
-                INSERT INTO reports (id, issue_id, description, category, lat, lng, image_url, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO reports (id, issue_id, description, category, lat, lng, image_url, image_urls, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (report_id, target_issue.id, cleaned_desc, category.value, lat, lng, stored_image_path, now_iso),
+                (
+                    report_id,
+                    target_issue.id,
+                    cleaned_desc,
+                    category.value,
+                    lat,
+                    lng,
+                    stored_image_path,
+                    stored_image_urls_json,
+                    now_iso,
+                ),
             )
 
             conn.execute(
@@ -418,10 +444,20 @@ async def create_report(
 
             conn.execute(
                 """
-                INSERT INTO reports (id, issue_id, description, category, lat, lng, image_url, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO reports (id, issue_id, description, category, lat, lng, image_url, image_urls, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (report_id, issue_id, cleaned_desc, category.value, lat, lng, stored_image_path, now_iso),
+                (
+                    report_id,
+                    issue_id,
+                    cleaned_desc,
+                    category.value,
+                    lat,
+                    lng,
+                    stored_image_path,
+                    stored_image_urls_json,
+                    now_iso,
+                ),
             )
 
             conn.execute(
@@ -449,6 +485,7 @@ async def create_report(
             lat=lat,
             lng=lng,
             image_url=build_public_url(stored_image_path),
+            image_urls=[u for u in (build_public_url(p) for p in stored_image_paths) if u],
             created_at=now_iso,
         )
 
@@ -511,7 +548,10 @@ def list_issues(
 
 
 @api.get("/issues/{issue_id}", response_model=IssueDetailResponse, tags=["issues"])
-def get_issue_detail(issue_id: str) -> IssueDetailResponse:
+def get_issue_detail(
+    issue_id: str,
+    user: UserPublic | None = Depends(get_optional_user),
+) -> IssueDetailResponse:
     with db_session() as conn:
         issue_row = _fetch_issue_or_404(conn, issue_id)
         report_rows = conn.execute(
@@ -522,19 +562,61 @@ def get_issue_detail(issue_id: str) -> IssueDetailResponse:
             "SELECT * FROM timeline_entries WHERE issue_id = ? ORDER BY at ASC, id ASC",
             (issue_id,),
         ).fetchall()
+        affected_by_me = False
+        if user is not None:
+            affected_row = conn.execute(
+                "SELECT 1 FROM issue_affected WHERE issue_id = ? AND user_id = ?",
+                (issue_id, user.id),
+            ).fetchone()
+            affected_by_me = affected_row is not None
 
     return IssueDetailResponse(
         issue=row_to_issue(issue_row),
         reports=[row_to_report(r) for r in report_rows],
         timeline=[row_to_timeline(t) for t in timeline_rows],
+        affected_by_me=affected_by_me,
     )
 
 
-@api.post("/issues/{issue_id}/affected", response_model=IssueSingleResponse, tags=["issues"])
-def confirm_affected(issue_id: str) -> IssueSingleResponse:
+@api.post("/issues/{issue_id}/affected", response_model=IssueAffectedResponse, tags=["issues"])
+def confirm_affected(
+    issue_id: str,
+    user: UserPublic = Depends(require_roles(RoleEnum.citizen, RoleEnum.officer, RoleEnum.admin)),
+) -> IssueAffectedResponse:
     now_iso = utc_now_iso()
     with db_session() as conn:
         row = _fetch_issue_or_404(conn, issue_id)
+        try:
+            conn.execute(
+                """
+                INSERT INTO issue_affected (issue_id, user_id, created_at)
+                VALUES (?, ?, ?)
+                """,
+                (issue_id, user.id, now_iso),
+            )
+        except sqlite3.IntegrityError:
+            unchanged = Issue(
+                id=row["id"],
+                title=row["title"],
+                category=CategoryEnum(row["category"]),
+                status=StatusEnum(row["status"]),
+                lat=float(row["lat"]),
+                lng=float(row["lng"]),
+                address_hint=row["address_hint"],
+                severity_score=int(row["severity_score"]),
+                severity_label=SeverityLabelEnum(row["severity_label"]),
+                report_count=int(row["report_count"]),
+                affected_count=int(row["affected_count"]),
+                department=row["department"],
+                assigned_to=row["assigned_to"],
+                escalation_level=int(row["escalation_level"]),
+                age_days=float(row["age_days"]),
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+                cover_image_url=build_public_url(row["cover_image_url"]),
+            )
+            return IssueAffectedResponse(issue=unchanged, already_affected=True)
+
         new_affected = int(row["affected_count"]) + 1
         age_days = compute_age_days(row["created_at"])
         sev_score, sev_label, esc_level = compute_severity_metrics(
@@ -554,7 +636,7 @@ def confirm_affected(issue_id: str) -> IssueSingleResponse:
             (new_affected, sev_score, sev_label.value, esc_level, age_days, now_iso, issue_id),
         )
         updated = row_to_issue(_fetch_issue_or_404(conn, issue_id))
-    return IssueSingleResponse(issue=updated)
+    return IssueAffectedResponse(issue=updated, already_affected=False)
 
 
 @api.patch("/issues/{issue_id}/status", response_model=IssueSingleResponse, tags=["issues"])

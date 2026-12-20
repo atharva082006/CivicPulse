@@ -114,6 +114,7 @@ class Report(BaseModel):
     lat: float
     lng: float
     image_url: str | None = None
+    image_urls: list[str] = Field(default_factory=list)
     created_at: str
 
 
@@ -144,10 +145,16 @@ class IssueDetailResponse(BaseModel):
     issue: Issue
     reports: list[Report]
     timeline: list[TimelineEntry]
+    affected_by_me: bool = False
 
 
 class IssueSingleResponse(BaseModel):
     issue: Issue
+
+
+class IssueAffectedResponse(BaseModel):
+    issue: Issue
+    already_affected: bool
 
 
 class StatusUpdateRequest(BaseModel):

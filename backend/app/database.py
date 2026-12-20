@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from typing import Iterator
@@ -73,6 +74,7 @@ def create_tables(conn: sqlite3.Connection) -> None:
             lat REAL NOT NULL,
             lng REAL NOT NULL,
             image_url TEXT,
+            image_urls TEXT,
             created_at TEXT NOT NULL,
             FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE
         );
@@ -87,12 +89,28 @@ def create_tables(conn: sqlite3.Connection) -> None:
             FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS issue_affected (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            issue_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(issue_id, user_id),
+            FOREIGN KEY (issue_id) REFERENCES issues(id) ON DELETE CASCADE
+        );
+
         CREATE INDEX IF NOT EXISTS idx_issues_status ON issues(status);
         CREATE INDEX IF NOT EXISTS idx_issues_category ON issues(category);
         CREATE INDEX IF NOT EXISTS idx_reports_issue_id ON reports(issue_id);
         CREATE INDEX IF NOT EXISTS idx_timeline_issue_id ON timeline_entries(issue_id);
+        CREATE INDEX IF NOT EXISTS idx_issue_affected_issue_user ON issue_affected(issue_id, user_id);
         """
     )
+    cols = {
+        r["name"]
+        for r in conn.execute("PRAGMA table_info(reports)").fetchall()
+    }
+    if "image_urls" not in cols:
+        conn.execute("ALTER TABLE reports ADD COLUMN image_urls TEXT;")
 
 
 def row_to_issue(row: sqlite3.Row) -> Issue:
@@ -129,6 +147,20 @@ def row_to_issue(row: sqlite3.Row) -> Issue:
 
 
 def row_to_report(row: sqlite3.Row) -> Report:
+    raw_urls = row["image_urls"] if "image_urls" in row.keys() else None
+    image_urls: list[str] = []
+    if raw_urls:
+        try:
+            parsed = json.loads(raw_urls)
+            if isinstance(parsed, list):
+                image_urls = [
+                    u for u in (build_public_url(str(item)) for item in parsed) if u
+                ]
+        except (ValueError, TypeError):
+            image_urls = []
+    primary_url = build_public_url(row["image_url"])
+    if not image_urls and primary_url:
+        image_urls = [primary_url]
     return Report(
         id=row["id"],
         issue_id=row["issue_id"],
@@ -136,7 +168,8 @@ def row_to_report(row: sqlite3.Row) -> Report:
         category=CategoryEnum(row["category"]),
         lat=float(row["lat"]),
         lng=float(row["lng"]),
-        image_url=build_public_url(row["image_url"]),
+        image_url=primary_url,
+        image_urls=image_urls,
         created_at=row["created_at"],
     )
 

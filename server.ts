@@ -60,7 +60,7 @@ const upload = multer({
     },
   }),
   limits: {
-    fileSize: 5 * 1024 * 1024,
+    fileSize: 2 * 1024 * 1024,
   },
   fileFilter: (_req, file, cb) => {
     if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
@@ -70,6 +70,17 @@ const upload = multer({
     cb(null, true);
   },
 });
+
+function cleanupUploadedFiles(req: Request): void {
+  const files = Array.isArray(req.files)
+    ? req.files
+    : req.file
+    ? [req.file]
+    : [];
+  for (const f of files) {
+    fs.unlink(f.path, () => {});
+  }
+}
 
 const ALLOWED_ORIGINS = new Set(
   [
@@ -242,11 +253,26 @@ function createApiRouter(): express.Router {
     '/reports',
     authenticateOptional,
     (req: Request, res: Response, next: NextFunction) => {
-      upload.single('image')(req, res, (err) => {
+      upload.array('image')(req, res, (err) => {
         if (err) {
+          cleanupUploadedFiles(req);
+          if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+            res.status(413).json({
+              detail: 'Each photo must be 2 MB or smaller.',
+            });
+            return;
+          }
           const message =
             err instanceof Error ? err.message : 'Invalid file upload';
           res.status(400).json({ detail: message });
+          return;
+        }
+        const files = Array.isArray(req.files) ? req.files : [];
+        if (files.length > 2) {
+          cleanupUploadedFiles(req);
+          res.status(400).json({
+            detail: 'You can attach up to 2 photos.',
+          });
           return;
         }
         next();
@@ -261,18 +287,14 @@ function createApiRouter(): express.Router {
       const lng = Number(body.lng);
 
       if (description.length < 8) {
-        if (req.file) {
-          fs.unlink(req.file.path, () => {});
-        }
+        cleanupUploadedFiles(req);
         res.status(400).json({
           detail: 'Please provide a description of at least 8 characters',
         });
         return;
       }
       if (!VALID_CATEGORIES.includes(category)) {
-        if (req.file) {
-          fs.unlink(req.file.path, () => {});
-        }
+        cleanupUploadedFiles(req);
         res.status(400).json({
           detail: `Category must be one of: ${VALID_CATEGORIES.join(', ')}`,
         });
@@ -286,14 +308,14 @@ function createApiRouter(): express.Router {
         lng < -180 ||
         lng > 180
       ) {
-        if (req.file) {
-          fs.unlink(req.file.path, () => {});
-        }
+        cleanupUploadedFiles(req);
         res.status(400).json({ detail: 'Valid numeric lat and lng are required' });
         return;
       }
 
-      const imageUrl = req.file ? `/uploads/${req.file.filename}` : null;
+      const files = Array.isArray(req.files) ? req.files : [];
+      const imageUrls = files.map((f) => `/uploads/${f.filename}`);
+      const imageUrl = imageUrls[0] ?? null;
       const store = loadStore();
       const nowIso = new Date().toISOString();
 
@@ -408,6 +430,7 @@ function createApiRouter(): express.Router {
         lat: Math.round(lat * 100000) / 100000,
         lng: Math.round(lng * 100000) / 100000,
         image_url: imageUrl,
+        image_urls: imageUrls,
         created_at: nowIso,
       };
       store.reports.unshift(newReport);
@@ -499,46 +522,77 @@ function createApiRouter(): express.Router {
   });
 
   // GET /api/issues/:id
-  router.get('/issues/:id', (req: Request, res: Response) => {
-    const store = loadStore();
-    const issue = store.issues.find((i) => i.id === req.params.id);
-    if (!issue) {
-      res.status(404).json({ detail: 'Issue not found' });
-      return;
+  router.get(
+    '/issues/:id',
+    authenticateOptional,
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      const issue = store.issues.find((i) => i.id === req.params.id);
+      if (!issue) {
+        res.status(404).json({ detail: 'Issue not found' });
+        return;
+      }
+
+      const reports = store.reports
+        .filter((r) => r.issue_id === issue.id)
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+        .map((r) => ({
+          ...r,
+          image_urls: Array.isArray(r.image_urls)
+            ? r.image_urls
+            : r.image_url
+            ? [r.image_url]
+            : [],
+        }));
+      const timeline = store.timelines[issue.id] ?? [];
+      const affectedUsers = store.affected_by_user?.[issue.id] ?? [];
+      const affected_by_me = Boolean(
+        req.user && affectedUsers.includes(req.user.id)
+      );
+
+      res.json({
+        issue: refreshIssueMetrics(issue),
+        reports,
+        timeline,
+        affected_by_me,
+      });
     }
-
-    const reports = store.reports
-      .filter((r) => r.issue_id === issue.id)
-      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-    const timeline = store.timelines[issue.id] ?? [];
-
-    res.json({
-      issue: refreshIssueMetrics(issue),
-      reports,
-      timeline,
-    });
-  });
+  );
 
   // POST /api/issues/:id/affected
-  router.post('/issues/:id/affected', (req: Request, res: Response) => {
-    const store = loadStore();
-    const idx = store.issues.findIndex((i) => i.id === req.params.id);
-    if (idx === -1) {
-      res.status(404).json({ detail: 'Issue not found' });
-      return;
+  router.post(
+    '/issues/:id/affected',
+    requireRole(['citizen', 'officer', 'admin']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const store = loadStore();
+      const idx = store.issues.findIndex((i) => i.id === req.params.id);
+      if (idx === -1) {
+        res.status(404).json({ detail: 'Issue not found' });
+        return;
+      }
+
+      const existing = store.issues[idx];
+      const userId = req.user!.id;
+      const affectedByUser = (store.affected_by_user ??= {});
+      const affectedUsers = (affectedByUser[existing.id] ??= []);
+
+      if (affectedUsers.includes(userId)) {
+        res.json({ issue: existing, already_affected: true });
+        return;
+      }
+
+      affectedUsers.push(userId);
+      const updated = refreshIssueMetrics({
+        ...existing,
+        affected_count: existing.affected_count + 1,
+        updated_at: new Date().toISOString(),
+      });
+      store.issues[idx] = updated;
+      saveStore(store);
+
+      res.json({ issue: updated, already_affected: false });
     }
-
-    const existing = store.issues[idx];
-    const updated = refreshIssueMetrics({
-      ...existing,
-      affected_count: existing.affected_count + 1,
-      updated_at: new Date().toISOString(),
-    });
-    store.issues[idx] = updated;
-    saveStore(store);
-
-    res.json({ issue: updated });
-  });
+  );
 
   // PATCH /api/issues/:id/status (officer/admin)
   router.patch(

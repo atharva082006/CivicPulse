@@ -45,6 +45,7 @@ interface IssueDetailPageProps {
   user: User | null;
   token: string | null;
   onOpenAuth: () => void;
+  onOpenCitizenAuth?: () => void;
 }
 
 function getAgeCounterPresentation(
@@ -95,6 +96,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
   user,
   token,
   onOpenAuth,
+  onOpenCitizenAuth,
 }) => {
   const [detail, setDetail] = useState<IssueDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -114,7 +116,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
     setError(null);
     setCoverFailed(false);
 
-    fetchIssueDetail(issueId)
+    fetchIssueDetail(issueId, token)
       .then((res) => {
         if (cancelled) return;
         setDetail(res);
@@ -135,18 +137,25 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [issueId]);
+  }, [issueId, token]);
 
   const isOfficer = user?.role === 'officer' || user?.role === 'admin';
 
   async function handleAffectedClick() {
     if (!detail) return;
+    if (!user || !token) {
+      (onOpenCitizenAuth ?? onOpenAuth)();
+      return;
+    }
+    if (detail.affected_by_me) return;
     setActionBusy(true);
     try {
-      const res = await markIssueAffected(detail.issue.id);
-      setDetail({ ...detail, issue: res.issue });
+      const res = await markIssueAffected(detail.issue.id, token);
+      setDetail({ ...detail, issue: res.issue, affected_by_me: true });
       onIssueUpdated(res.issue);
-      onNotify('Confirmation recorded. Severity score recalculated.', 'success');
+      if (!res.already_affected) {
+        onNotify('Confirmation recorded. Severity score recalculated.', 'success');
+      }
     } catch (err) {
       onNotify(
         err instanceof ApiError ? err.message : 'Could not update affected count',
@@ -167,7 +176,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
         { department, assigned_to: assignedTo.trim() || null },
         token
       );
-      const refreshed = await fetchIssueDetail(detail.issue.id);
+      const refreshed = await fetchIssueDetail(detail.issue.id, token);
       setDetail(refreshed);
       setNextStatus(res.issue.status);
       onIssueUpdated(res.issue);
@@ -197,7 +206,7 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
         },
         token
       );
-      const refreshed = await fetchIssueDetail(detail.issue.id);
+      const refreshed = await fetchIssueDetail(detail.issue.id, token);
       setDetail(refreshed);
       setStatusNote('');
       onIssueUpdated(res.issue);
@@ -220,7 +229,13 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
         new Set(
           [
             detail.issue.cover_image_url,
-            ...detail.reports.map((r) => r.image_url),
+            ...detail.reports.flatMap((r) =>
+              r.image_urls && r.image_urls.length > 0
+                ? r.image_urls
+                : r.image_url
+                ? [r.image_url]
+                : []
+            ),
           ].filter((u): u is string => Boolean(u))
         )
       )
@@ -335,10 +350,12 @@ export const IssueDetailPage: React.FC<IssueDetailPageProps> = ({
                 <Button
                   size="lg"
                   onClick={handleAffectedClick}
-                  disabled={actionBusy}
+                  disabled={actionBusy || detail.affected_by_me}
                 >
                   <ThumbsUp className="w-4 h-4" />
-                  I&apos;m affected too ({detail.issue.affected_count})
+                  {detail.affected_by_me
+                    ? `You're affected (${detail.issue.affected_count})`
+                    : `I'm affected too (${detail.issue.affected_count})`}
                 </Button>
               </div>
 

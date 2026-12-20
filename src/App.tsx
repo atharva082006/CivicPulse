@@ -48,6 +48,14 @@ type WorkspaceTab =
   | 'officer'
   | 'detail';
 
+function getProtectedPathFromUrl(): 'report' | 'my-reports' | null {
+  if (typeof window === 'undefined') return null;
+  const path = window.location.pathname.replace(/\/+$/, '');
+  if (path === '/report') return 'report';
+  if (path === '/my-reports') return 'my-reports';
+  return null;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('home');
   const [returnTab, setReturnTab] = useState<Exclude<WorkspaceTab, 'detail'>>(
@@ -57,7 +65,12 @@ export default function App() {
   // Auth token kept strictly in React memory
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(
+    () => getProtectedPathFromUrl() !== null
+  );
+  const [pendingTab, setPendingTab] = useState<'report' | 'my-reports' | null>(
+    () => getProtectedPathFromUrl()
+  );
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>(
     'login'
   );
@@ -129,6 +142,17 @@ export default function App() {
   useEffect(() => {
     loadWorkspaceData();
   }, [loadWorkspaceData]);
+
+  function openProtectedTab(tab: 'report' | 'my-reports') {
+    if (!user) {
+      setPendingTab(tab);
+      setAuthModalMode('login');
+      setAuthDefaultRole('citizen');
+      setAuthModalOpen(true);
+      return;
+    }
+    setActiveTab(tab);
+  }
 
   function openIssueDetail(issueId: string, fromTab?: Exclude<WorkspaceTab, 'detail'>) {
     setSelectedIssueId(issueId);
@@ -224,8 +248,10 @@ export default function App() {
               [
                 ['report', 'Report an issue'],
                 ['map', 'Public map'],
-                ['my-reports', 'My reports'],
-                ...(!user || user.role === 'officer' || user.role === 'admin'
+                ...(!user || user.role === 'citizen'
+                  ? ([['my-reports', 'My reports']] as const)
+                  : []),
+                ...(user && (user.role === 'officer' || user.role === 'admin')
                   ? ([['officer', 'Officer dashboard']] as const)
                   : []),
               ] as const
@@ -237,7 +263,13 @@ export default function App() {
                 <button
                   key={tabKey}
                   type="button"
-                  onClick={() => setActiveTab(tabKey)}
+                  onClick={() => {
+                    if (tabKey === 'report' || tabKey === 'my-reports') {
+                      openProtectedTab(tabKey);
+                    } else {
+                      setActiveTab(tabKey);
+                    }
+                  }}
                   className={`py-1.5 whitespace-nowrap shrink-0 border-b transition-colors cursor-pointer ${
                     isCurrent
                       ? 'border-[#D97757] text-[#1F1E1D] font-medium'
@@ -258,6 +290,9 @@ export default function App() {
                 onClick={() => {
                   setToken(null);
                   setUser(null);
+                  if (activeTab === 'report' || activeTab === 'my-reports') {
+                    setActiveTab('home');
+                  }
                   pushToast('Signed out of CivicPulse.');
                 }}
               >
@@ -265,9 +300,9 @@ export default function App() {
               </Button>
             ) : (
               <Button
-                variant="secondary"
-                size="sm"
+                size="lg"
                 onClick={() => {
+                  setPendingTab(null);
                   setAuthModalMode('login');
                   setAuthDefaultRole('citizen');
                   setAuthModalOpen(true);
@@ -299,7 +334,7 @@ export default function App() {
                 city desks.
               </p>
               <div className="flex flex-wrap items-center gap-5 pt-2">
-                <Button size="lg" onClick={() => setActiveTab('report')}>
+                <Button size="lg" onClick={() => openProtectedTab('report')}>
                   Report a problem
                 </Button>
                 <button
@@ -680,7 +715,7 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'report' && (
+        {activeTab === 'report' && user && (
           <ReportFormView
             existingIssues={allIssuesCache}
             token={token}
@@ -691,7 +726,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'my-reports' && (
+        {activeTab === 'my-reports' && user && user.role === 'citizen' && (
           <MyReportsView
             myReports={myReports}
             affectedIssueIds={affectedIssueIds}
@@ -726,8 +761,15 @@ export default function App() {
             user={user}
             token={token}
             onOpenAuth={() => {
+              setPendingTab(null);
               setAuthModalMode('register');
               setAuthDefaultRole('officer');
+              setAuthModalOpen(true);
+            }}
+            onOpenCitizenAuth={() => {
+              setPendingTab(null);
+              setAuthModalMode('login');
+              setAuthDefaultRole('citizen');
               setAuthModalOpen(true);
             }}
           />
@@ -736,10 +778,20 @@ export default function App() {
 
       <AuthModal
         isOpen={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setPendingTab(null);
+        }}
         onSuccess={(newToken, newUser) => {
           setToken(newToken);
           setUser(newUser);
+          if (
+            pendingTab === 'report' ||
+            (pendingTab === 'my-reports' && newUser.role === 'citizen')
+          ) {
+            setActiveTab(pendingTab);
+          }
+          setPendingTab(null);
           pushToast(
             `Signed in as ${newUser.name} (${newUser.role}).`,
             'success'

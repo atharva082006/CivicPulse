@@ -39,7 +39,10 @@ export function fetchIssues(params?: {
   radius_km?: number;
 }): Promise<{ items: Issue[]; total: number }>;
 
-export function fetchIssueDetail(id: string): Promise<IssueDetailResponse>;
+export function fetchIssueDetail(
+  id: string,
+  token?: string | null
+): Promise<IssueDetailResponse>;
 
 export function previewSimilarReports(params: {
   lat: number;
@@ -55,11 +58,15 @@ export function submitReport(
     lat: number;
     lng: number;
     image?: File | null;
+    images?: File[];
   },
   token?: string | null
 ): Promise<SubmitReportResponse>;
 
-export function markIssueAffected(id: string): Promise<{ issue: Issue }>;
+export function markIssueAffected(
+  id: string,
+  token?: string | null
+): Promise<{ issue: Issue; already_affected: boolean }>;
 
 export function updateIssueStatus(
   id: string,

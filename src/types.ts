@@ -48,6 +48,7 @@ export interface Report {
   lat: number;
   lng: number;
   image_url: string | null;
+  image_urls?: string[];
   created_at: string;
 }
 
@@ -62,6 +63,7 @@ export interface IssueDetailResponse {
   issue: Issue;
   reports: Report[];
   timeline: TimelineEntry[];
+  affected_by_me: boolean;
 }
 
 export interface SubmitReportResponse {

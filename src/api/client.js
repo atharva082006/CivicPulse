@@ -20,6 +20,7 @@ const mockState = {
     Object.entries(MOCK_TIMELINES).map(([k, v]) => [k, v.map((e) => ({ ...e }))])
   ),
   users: [],
+  affectedByUser: {},
 };
 
 function haversineMeters(lat1, lng1, lat2, lng2) {
@@ -208,14 +209,16 @@ export async function fetchIssues({
   });
 }
 
-export async function fetchIssueDetail(id) {
-  return requestJson(`/issues/${encodeURIComponent(id)}`, {}, null, () => {
+export async function fetchIssueDetail(id, token = null) {
+  return requestJson(`/issues/${encodeURIComponent(id)}`, {}, token, () => {
     const issue = mockState.issues.find((i) => i.id === id);
     if (!issue) throw new ApiError(404, 'Issue not found');
+    const affectedUsers = mockState.affectedByUser[id] || [];
     return {
       issue: recalcSeverity(issue),
       reports: mockState.reports.filter((r) => r.issue_id === id),
       timeline: mockState.timelines[id] || [],
+      affected_by_me: Boolean(token && affectedUsers.includes(token)),
     };
   });
 }
@@ -241,7 +244,7 @@ export async function previewSimilarReports({
 }
 
 export async function submitReport(
-  { description, category, lat, lng, image = null },
+  { description, category, lat, lng, image = null, images = [] },
   token = null
 ) {
   const form = new FormData();
@@ -249,7 +252,10 @@ export async function submitReport(
   form.append('category', category);
   form.append('lat', String(lat));
   form.append('lng', String(lng));
-  if (image) form.append('image', image);
+  const files = images && images.length > 0 ? images : image ? [image] : [];
+  for (const file of files) {
+    form.append('image', file);
+  }
 
   return requestJson(
     '/reports',
@@ -327,6 +333,7 @@ export async function submitReport(
         lat,
         lng,
         image_url: null,
+        image_urls: [],
         created_at: now,
       };
       mockState.reports.unshift(report);
@@ -335,19 +342,25 @@ export async function submitReport(
   );
 }
 
-export async function markIssueAffected(id) {
+export async function markIssueAffected(id, token = null) {
   return requestJson(
     `/issues/${encodeURIComponent(id)}/affected`,
     { method: 'POST' },
-    null,
+    token,
     () => {
+      if (!token) throw new ApiError(401, 'Authentication required');
       const target = mockState.issues.find((i) => i.id === id);
       if (!target) throw new ApiError(404, 'Issue not found');
+      const affectedUsers = (mockState.affectedByUser[id] ??= []);
+      if (affectedUsers.includes(token)) {
+        return { issue: { ...target }, already_affected: true };
+      }
+      affectedUsers.push(token);
       target.affected_count += 1;
       target.updated_at = new Date().toISOString();
       const updated = recalcSeverity(target);
       Object.assign(target, updated);
-      return { issue: updated };
+      return { issue: updated, already_affected: false };
     }
   );
 }

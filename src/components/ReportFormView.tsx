@@ -94,6 +94,9 @@ const STEPS = [
   { number: 3, label: 'Review & Submit' },
 ] as const;
 
+const MAX_PHOTOS = 2;
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+
 export const ReportFormView: React.FC<ReportFormViewProps> = ({
   existingIssues,
   token,
@@ -108,8 +111,11 @@ export const ReportFormView: React.FC<ReportFormViewProps> = ({
   const [description, setDescription] = useState('');
   const [lat, setLat] = useState(KOLHAPUR_CENTER.lat);
   const [lng, setLng] = useState(KOLHAPUR_CENTER.lng);
-  const [imageFile, setImageFile] = useState<File | null>(null);
-  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [imageFiles, setImageFiles] = useState<File[]>([]);
+  const [imagePreviewUrls, setImagePreviewUrls] = useState<string[]>([]);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const previewUrlsRef = React.useRef<string[]>([]);
+  previewUrlsRef.current = imagePreviewUrls;
 
   const [similarIssues, setSimilarIssues] = useState<Issue[]>([]);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -135,27 +141,50 @@ export const ReportFormView: React.FC<ReportFormViewProps> = ({
 
   useEffect(() => {
     return () => {
-      if (imagePreviewUrl) {
-        URL.revokeObjectURL(imagePreviewUrl);
-      }
+      previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [imagePreviewUrl]);
+  }, []);
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0] ?? null;
-    if (imagePreviewUrl) {
-      URL.revokeObjectURL(imagePreviewUrl);
+    const selected = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (selected.length === 0) return;
+
+    let nextError: string | null = null;
+    const accepted: File[] = [];
+
+    for (const file of selected) {
+      if (imageFiles.length + accepted.length >= MAX_PHOTOS) {
+        nextError = 'You can attach up to 2 photos.';
+        continue;
+      }
+      if (file.size > MAX_PHOTO_BYTES) {
+        nextError = 'Each photo must be 2 MB or smaller.';
+        continue;
+      }
+      accepted.push(file);
     }
-    setImageFile(file);
-    setImagePreviewUrl(file ? URL.createObjectURL(file) : null);
+
+    if (accepted.length > 0) {
+      const newUrls = accepted.map((file) => URL.createObjectURL(file));
+      setImageFiles((prev) => [...prev, ...accepted]);
+      setImagePreviewUrls((prev) => [...prev, ...newUrls]);
+    }
+    setPhotoError(nextError);
   }
 
-  function clearPhoto() {
-    if (imagePreviewUrl) {
-      URL.revokeObjectURL(imagePreviewUrl);
-    }
-    setImageFile(null);
-    setImagePreviewUrl(null);
+  function removePhoto(index: number) {
+    URL.revokeObjectURL(imagePreviewUrls[index]);
+    setImageFiles((prev) => prev.filter((_, i) => i !== index));
+    setImagePreviewUrls((prev) => prev.filter((_, i) => i !== index));
+    setPhotoError(null);
+  }
+
+  function clearPhotos() {
+    imagePreviewUrls.forEach((url) => URL.revokeObjectURL(url));
+    setImageFiles([]);
+    setImagePreviewUrls([]);
+    setPhotoError(null);
   }
 
   async function handleConfirmAffected(issueId: string) {
@@ -187,7 +216,7 @@ export const ReportFormView: React.FC<ReportFormViewProps> = ({
 
     try {
       const res = await reportsApi.submit(
-        { description, category, lat, lng, image: imageFile },
+        { description, category, lat, lng, images: imageFiles },
         token
       );
       setResult(res);
@@ -213,7 +242,7 @@ export const ReportFormView: React.FC<ReportFormViewProps> = ({
     setDescription('');
     setLat(KOLHAPUR_CENTER.lat);
     setLng(KOLHAPUR_CENTER.lng);
-    clearPhoto();
+    clearPhotos();
     setSimilarIssues([]);
     setConfirmedIssue(null);
     setResult(null);
@@ -485,7 +514,7 @@ export const ReportFormView: React.FC<ReportFormViewProps> = ({
                 >
                   Photo evidence (optional)
                 </label>
-                {!imagePreviewUrl ? (
+                {imagePreviewUrls.length < MAX_PHOTOS && (
                   <label
                     htmlFor="wizard-photo"
                     className="flex items-center justify-center gap-2 px-4 py-3 border border-dashed border-[#D6D2C9] rounded-xl text-xs font-medium text-[#57544F] hover:border-[#D97757] hover:text-[#1F1E1D] cursor-pointer transition-colors bg-[#FAF9F5]"
@@ -493,27 +522,45 @@ export const ReportFormView: React.FC<ReportFormViewProps> = ({
                     <ImagePlus className="w-4 h-4" />
                     Attach JPEG, PNG, or WebP photo
                   </label>
-                ) : (
-                  <div className="relative border border-[#E5E2DC] rounded-xl overflow-hidden bg-[#F5F3EC]">
-                    <img
-                      src={imagePreviewUrl}
-                      alt="Uploaded issue preview"
-                      className="w-full h-36 object-cover"
-                    />
-                    <button
-                      type="button"
-                      onClick={clearPhoto}
-                      className="absolute top-2 right-2 p-1.5 rounded-lg bg-[#1F1E1D]/75 text-white hover:bg-[#1F1E1D] transition-colors cursor-pointer"
-                      aria-label="Remove attached photo"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                )}
+                {imagePreviewUrls.length > 0 && (
+                  <div className="grid grid-cols-2 gap-2">
+                    {imagePreviewUrls.map((url, idx) => (
+                      <div
+                        key={url}
+                        className="relative border border-[#E5E2DC] rounded-xl overflow-hidden bg-[#F5F3EC]"
+                      >
+                        <img
+                          src={url}
+                          alt={`Uploaded issue preview ${idx + 1}`}
+                          className="w-full h-24 object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removePhoto(idx)}
+                          className="absolute top-2 right-2 p-1.5 rounded-lg bg-[#1F1E1D]/75 text-white hover:bg-[#1F1E1D] transition-colors cursor-pointer"
+                          aria-label={`Remove attached photo ${idx + 1}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
                   </div>
+                )}
+                {photoError && (
+                  <p
+                    role="alert"
+                    className="text-xs text-[#9E3524] bg-[#FCECE9] border border-[#F2CFC8] rounded-xl px-3.5 py-2.5"
+                  >
+                    {photoError}
+                  </p>
                 )}
                 <input
                   id="wizard-photo"
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
+                  multiple
+                  disabled={imageFiles.length >= MAX_PHOTOS}
                   onChange={handleFileChange}
                   className="sr-only"
                 />
@@ -661,17 +708,22 @@ export const ReportFormView: React.FC<ReportFormViewProps> = ({
                 </dd>
               </div>
 
-              {imagePreviewUrl && (
+              {imagePreviewUrls.length > 0 && (
                 <div className="space-y-1.5">
                   <dt className="text-xs font-medium text-[#757169]">
-                    Attached Photo
+                    {imagePreviewUrls.length === 1
+                      ? 'Attached Photo'
+                      : 'Attached Photos'}
                   </dt>
-                  <dd>
-                    <img
-                      src={imagePreviewUrl}
-                      alt="Attached evidence"
-                      className="h-44 w-full object-cover rounded-xl border border-[#E5E2DC]"
-                    />
+                  <dd className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {imagePreviewUrls.map((url, idx) => (
+                      <img
+                        key={url}
+                        src={url}
+                        alt={`Attached evidence ${idx + 1}`}
+                        className="h-44 w-full object-cover rounded-xl border border-[#E5E2DC]"
+                      />
+                    ))}
                   </dd>
                 </div>
               )}

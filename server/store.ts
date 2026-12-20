@@ -28,6 +28,7 @@ export interface CivicPulseData {
   issues: Issue[];
   reports: Report[];
   timelines: Record<string, TimelineEntry[]>;
+  affected_by_user?: Record<string, string[]>;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -514,6 +515,7 @@ function createSeedData(): CivicPulseData {
     issues,
     reports,
     timelines,
+    affected_by_user: {},
   };
 }
 
