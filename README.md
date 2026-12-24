@@ -4,42 +4,54 @@ CivicPulse is a civic problem intelligence web application where multiple citize
 
 Demo city: **Kolhapur, Maharashtra** (`lat: 16.705`, `lng: 74.243`).
 
-## Repository Layout
+## First-Time Setup (Supabase + Express)
 
-- `backend/` — Python FastAPI + SQLite backend serving `http://localhost:8000` (API base: `http://localhost:8000/api`)
-- `frontend/` — React + Vite frontend running on `http://localhost:5173` (exported from Google AI Studio)
-- `API_CONTRACT.md` — Source-of-truth API specification for Milestone 0
-- `run_dev.bat` — Windows development script to start the FastAPI backend on port `8000` with `--reload`
+1. Copy `.env.example` to `.env` and fill in your Supabase credentials:
+   - `SUPABASE_URL`
+   - `SUPABASE_PUBLISHABLE_KEY`
+   - `SUPABASE_SERVICE_ROLE_KEY` (server-only; never exposed to the browser)
+   - `SUPABASE_BUCKET` (optional; falls back to local `uploads/` if unset)
+   - `SUPABASE_DB_URL` (Session pooler PostgreSQL URI — used **only** by setup scripts)
+   - `OFFICER_SIGNUP_CODE` (optional; enables `officer` role self-registration when set; leave empty to disable)
+   - `ALLOW_OPEN_ROLE_SIGNUP` (optional, **demos only**; when set to exactly `true`, any visitor can register as `citizen`, `officer`, or `admin` without an access code — **never enable in production**)
+2. Install dependencies:
+   ```powershell
+   npm install --legacy-peer-deps
+   ```
+3. Run preflight, create the idempotent schema, and migrate `data/civicpulse.json`:
+   ```powershell
+   npm run setup:supabase
+   ```
+4. Verify authentication, clustering, affected-once confirmations, roles, and migrated data:
+   ```powershell
+   npm run verify:supabase
+   ```
+5. Start the application:
+   ```powershell
+   npm run dev
+   ```
+   The app and API run at `http://localhost:3000` (with API compatibility also exposed on `http://localhost:8000/api` when port 8000 is free).
 
-## Environment Configuration
+## Demo Accounts (seeded by `npm run migrate:supabase`)
 
-Copy `.env.example` to `.env` in the repo root (or `backend/.env`) and adjust as needed:
+- `citizen@demo.com` (role: `citizen`)
+- `officer@demo.com` (role: `officer`)
+- `admin@demo.com` (role: `admin`)
 
-- `CORS_ORIGINS` — Defaults to `http://localhost:5173,http://127.0.0.1:5173,*` in dev mode
-- `PUBLIC_BASE_URL` — Defaults to `http://localhost:8000` (used for absolute `image_url` and `cover_image_url`)
-- `JWT_SECRET` — Secret used to sign Bearer JWT tokens
-- `DATABASE_PATH` — SQLite file path (auto-created and seeded on startup if empty)
-- `UPLOAD_DIR` — Local directory for uploaded report photos
+Default demo-only password: `CivicPulseDemo!2026` (override via `CIVICPULSE_DEMO_PASSWORD`).
 
-## Running the Backend (Windows)
+## Useful Commands
 
-```bat
-run_dev.bat
-```
+- `npm run lint` — TypeScript check (`tsc --noEmit`)
+- `npm run build` — Production Vite bundle
+- `npx tsx --test tests/*.test.ts` — Mocked unit tests (no live Supabase calls)
+- `npm run preflight` — Check env vars, Auth API, Postgres URI, Storage bucket, and ports
+- `npm run db:setup` — Execute `supabase/schema.sql` inside a transaction
+- `npm run migrate:supabase` — Idempotent upsert from `data/civicpulse.json` into Supabase
+- `npm run verify:supabase` — End-to-end verification against Supabase on a spare port
 
-Or manually:
+## Known Gaps / Serverless Notes
 
-```powershell
-cd backend
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
-```
+- **In-memory rate limiting:** `express-rate-limit` stores counters in process memory. On Vercel serverless functions, limits are per warm instance and are not shared reliably across concurrent instances or cold starts.
+- **Request body size:** Vercel limits serverless request bodies to ~4.5 MB. CivicPulse keeps its existing limits of up to 2 photos of 2 MB each (4 MB total); larger payloads rejected by the platform return HTTP 413 with a consistent message.
 
-Verify:
-
-```powershell
-curl http://localhost:8000/health
-curl http://localhost:8000/api/issues
-```

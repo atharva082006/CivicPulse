@@ -1,9 +1,8 @@
 name: Deploy CivicPulse to GitHub Pages
 
+# Disabled automatic push deploys: production now deploys on Vercel with real Supabase.
+# This mock GitHub Pages build (VITE_USE_MOCK=true) remains manual-only via workflow_dispatch.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:

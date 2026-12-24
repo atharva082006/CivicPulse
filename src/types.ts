@@ -49,6 +49,7 @@ export interface Report {
   lng: number;
   image_url: string | null;
   image_urls?: string[];
+  image_paths?: string[];
   created_at: string;
 }
 

@@ -18,17 +18,40 @@ export class ApiError extends Error {
   constructor(status: number, message: string);
 }
 
+export function fetchPublicConfig(): Promise<{ open_role_signup: boolean }>;
+
 export function registerUser(payload: {
   name: string;
   email: string;
   password: string;
   role?: UserRole;
-}): Promise<{ token: string; user: User }>;
+  officerCode?: string;
+}): Promise<{
+  token: string | null;
+  refresh_token?: string | null;
+  expires_at?: number | null;
+  confirmation_required?: boolean;
+  user: User;
+}>;
 
 export function loginUser(payload: {
   email: string;
   password: string;
-}): Promise<{ token: string; user: User }>;
+}): Promise<{
+  token: string;
+  refresh_token?: string | null;
+  expires_at?: number | null;
+  user: User;
+}>;
+
+export function refreshSession(refreshToken: string): Promise<{
+  token: string;
+  refresh_token?: string | null;
+  expires_at?: number | null;
+  user: User;
+}>;
+
+export function logoutUser(token?: string | null): Promise<{ ok: boolean }>;
 
 export function fetchIssues(params?: {
   status?: IssueStatus | '';

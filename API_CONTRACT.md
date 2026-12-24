@@ -62,8 +62,11 @@ Health check (root): `GET /health` -> `{ status, database, seeded_issues }`
 
 ## ENDPOINTS
 
-- `POST /auth/register` `{name,email,password,role?}` -> `{token,user}`
-- `POST /auth/login` `{email,password}` -> `{token,user}`
+- `POST /auth/register` `{name,email,password}` -> `{token,refresh_token,expires_at,user}` (always assigns `citizen` role; ignores client-sent `role`)
+- `POST /auth/login` `{email,password}` -> `{token,refresh_token,expires_at,user}`
+- `GET  /auth/me` (Bearer token) -> `{user}`
+- `POST /auth/refresh` `{refresh_token}` -> `{token,refresh_token,expires_at,user}`
+- `POST /auth/logout` (optional Bearer token) -> `{ok: true}`
 - `POST /reports` (multipart: `description`, `category`, `lat`, `lng`, `image` optional; auth optional)
   -> `{ report, issue, merged: boolean, similar_issues: ISSUE[] }`
 - `GET  /reports/preview?lat=&lng=&category=&description=`

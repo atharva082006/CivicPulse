@@ -4,7 +4,9 @@ import {
   ApiError,
   fetchIssues,
   fetchPublicStats,
+  logoutUser,
   markIssueAffected,
+  refreshSession,
 } from './api/client.js';
 import { AuthModal } from './components/AuthModal.tsx';
 import { IssueDetailPage } from './components/IssueDetailPage.tsx';
@@ -64,7 +66,43 @@ export default function App() {
 
   // Auth token kept strictly in React memory
   const [token, setToken] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState<string | null>(null);
+  const [tokenExpiresAt, setTokenExpiresAt] = useState<number | null>(null);
   const [user, setUser] = useState<User | null>(null);
+
+  // Sign out cleanly if any authenticated request returns 401
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setToken(null);
+      setRefreshToken(null);
+      setTokenExpiresAt(null);
+      setUser(null);
+    };
+    window.addEventListener('civicpulse:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('civicpulse:unauthorized', handleUnauthorized);
+  }, []);
+
+  // Refresh Supabase access token shortly before expiry
+  useEffect(() => {
+    if (!refreshToken || !tokenExpiresAt) return;
+    const msUntilRefresh = tokenExpiresAt * 1000 - Date.now() - 60_000;
+    const delay = Math.max(5_000, msUntilRefresh);
+    const timer = window.setTimeout(async () => {
+      try {
+        const refreshed = await refreshSession(refreshToken);
+        setToken(refreshed.token);
+        setRefreshToken(refreshed.refresh_token ?? refreshToken);
+        setTokenExpiresAt(refreshed.expires_at ?? null);
+        setUser(refreshed.user);
+      } catch {
+        setToken(null);
+        setRefreshToken(null);
+        setTokenExpiresAt(null);
+        setUser(null);
+      }
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [refreshToken, tokenExpiresAt]);
   const [authModalOpen, setAuthModalOpen] = useState(
     () => getProtectedPathFromUrl() !== null
   );
@@ -288,8 +326,14 @@ export default function App() {
                 variant="secondary"
                 size="sm"
                 onClick={() => {
+                  const prevToken = token;
                   setToken(null);
+                  setRefreshToken(null);
+                  setTokenExpiresAt(null);
                   setUser(null);
+                  if (prevToken) {
+                    logoutUser(prevToken).catch(() => {});
+                  }
                   if (activeTab === 'report' || activeTab === 'my-reports') {
                     setActiveTab('home');
                   }
@@ -782,8 +826,10 @@ export default function App() {
           setAuthModalOpen(false);
           setPendingTab(null);
         }}
-        onSuccess={(newToken, newUser) => {
+        onSuccess={(newToken, newUser, session) => {
           setToken(newToken);
+          setRefreshToken(session?.refreshToken ?? null);
+          setTokenExpiresAt(session?.expiresAt ?? null);
           setUser(newUser);
           if (
             pendingTab === 'report' ||

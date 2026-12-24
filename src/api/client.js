@@ -109,7 +109,12 @@ async function requestJson(path, options = {}, token = null, mockFallback = null
       const detail =
         data && typeof data.detail === 'string'
           ? data.detail
+          : res.status === 413
+          ? 'Photos are too large. Use up to 2 photos of 2 MB each.'
           : `Request failed with status ${res.status}`;
+      if (res.status === 401 && token && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('civicpulse:unauthorized'));
+      }
       throw new ApiError(res.status, detail);
     }
 
@@ -123,12 +128,38 @@ async function requestJson(path, options = {}, token = null, mockFallback = null
   }
 }
 
-export async function registerUser({ name, email, password, role = 'citizen' }) {
+export async function refreshSession(refreshToken) {
+  return requestJson(
+    '/auth/refresh',
+    {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    },
+    null,
+    null
+  );
+}
+
+export async function logoutUser(token = null) {
+  return requestJson('/auth/logout', { method: 'POST' }, token, () => ({ ok: true }));
+}
+
+export async function fetchPublicConfig() {
+  return requestJson('/config/public', {}, null, () => ({ open_role_signup: false }));
+}
+
+export async function registerUser({ name, email, password, role = 'citizen', officerCode }) {
   return requestJson(
     '/auth/register',
     {
       method: 'POST',
-      body: JSON.stringify({ name, email, password, role }),
+      body: JSON.stringify({
+        name,
+        email,
+        password,
+        role,
+        ...(role === 'officer' && officerCode !== undefined ? { officerCode } : {}),
+      }),
     },
     null,
     () => {

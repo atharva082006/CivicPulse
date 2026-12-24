@@ -1,131 +1,135 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { User, UserRole } from '../src/types.ts';
+import { getProfile } from './db.ts';
+import { getAdminClient } from './supabase.ts';
 
-const EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+export const EMAIL_REGEX = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
 
-function getJwtSecret(): string {
-  const configured = process.env.CIVICPULSE_JWT_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : EPHEMERAL_SECRET;
+export function normalizeEmail(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
 }
 
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${hash}`;
+export function isValidEmail(email: string): boolean {
+  if (!email || email.length > 254) return false;
+  if (email.includes('..')) return false;
+  return EMAIL_REGEX.test(email);
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  const parts = stored.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
-  const derived = crypto.scryptSync(password, salt, 64);
-  const expected = Buffer.from(expectedHex, 'hex');
-  if (derived.length !== expected.length) return false;
-  return crypto.timingSafeEqual(derived, expected);
+export function validatePassword(raw: unknown): string | null {
+  if (typeof raw !== 'string') return 'Password must be between 8 and 72 characters.';
+  if (raw.length < 8 || raw.length > 72) {
+    return 'Password must be between 8 and 72 characters.';
+  }
+  if (/^\d+$/.test(raw)) {
+    return 'Password cannot contain only digits.';
+  }
+  return null;
 }
 
-interface JwtPayload {
-  sub: string;
-  name: string;
-  email: string;
-  role: UserRole;
-  exp: number;
+export function validateFullName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return 'Full name must be between 2 and 120 characters.';
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || trimmed.length > 120) {
+    return 'Full name must be between 2 and 120 characters.';
+  }
+  return null;
 }
 
-function base64UrlEncode(data: string | Buffer): string {
-  return Buffer.from(data)
-    .toString('base64')
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replaceAll('=', '');
+export function isOpenRoleSignupEnabled(): boolean {
+  return process.env.ALLOW_OPEN_ROLE_SIGNUP === 'true';
 }
 
-function base64UrlDecode(str: string): string {
-  const normalized = str.replaceAll('-', '+').replaceAll('_', '/');
-  const pad = (4 - (normalized.length % 4)) % 4;
-  return Buffer.from(normalized + '='.repeat(pad), 'base64').toString('utf8');
+export function verifyOfficerSignupCode(
+  provided: unknown
+): 'ok' | 'disabled' | 'invalid' {
+  const expected = process.env.OFFICER_SIGNUP_CODE?.trim() ?? '';
+  if (!expected) {
+    return 'disabled';
+  }
+  if (typeof provided !== 'string' || provided.length === 0) {
+    return 'invalid';
+  }
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length) {
+    crypto.timingSafeEqual(expectedBuf, expectedBuf);
+    return 'invalid';
+  }
+  return crypto.timingSafeEqual(expectedBuf, providedBuf) ? 'ok' : 'invalid';
 }
 
-export function signToken(user: User): string {
-  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const payload: JwtPayload = {
-    sub: user.id,
-    name: user.name,
-    email: user.email,
-    role: user.role,
-    exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7,
-  };
-  const payloadEncoded = base64UrlEncode(JSON.stringify(payload));
-  const signature = crypto
-    .createHmac('sha256', getJwtSecret())
-    .update(`${header}.${payloadEncoded}`)
-    .digest();
-  return `${header}.${payloadEncoded}.${base64UrlEncode(signature)}`;
+export interface AuthenticatedRequest extends Request {
+  user?: User;
+  accessToken?: string;
 }
 
-export function verifyToken(token: string): User | null {
+function extractBearerToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  const token = authHeader.slice(7).trim();
+  return token.length > 0 ? token : null;
+}
+
+/**
+ * Verifies a Supabase access token using the admin client and loads name/role
+ * strictly from the profiles table (never trusting user_metadata).
+ */
+export async function verifySupabaseToken(token: string): Promise<User | null> {
   try {
-    const segments = token.split('.');
-    if (segments.length !== 3) return null;
-    const [header, payloadEncoded, sigEncoded] = segments;
-    const expectedSig = base64UrlEncode(
-      crypto
-        .createHmac('sha256', getJwtSecret())
-        .update(`${header}.${payloadEncoded}`)
-        .digest()
-    );
-    const sigBuf = Buffer.from(sigEncoded);
-    const expBuf = Buffer.from(expectedSig);
-    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    const admin = getAdminClient();
+    const { data, error } = await admin.auth.getUser(token);
+    if (error || !data?.user) {
       return null;
     }
-    const parsed = JSON.parse(base64UrlDecode(payloadEncoded)) as JwtPayload;
-    if (!parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+
+    const authUser = data.user;
+    const profile = await getProfile(authUser.id);
+    if (!profile) {
       return null;
     }
-    if (!parsed.sub || !parsed.email || !parsed.role) return null;
+
     return {
-      id: parsed.sub,
-      name: parsed.name,
-      email: parsed.email,
-      role: parsed.role,
+      id: authUser.id,
+      name: profile.full_name,
+      email: authUser.email ?? '',
+      role: profile.role,
     };
   } catch {
     return null;
   }
 }
 
-export interface AuthenticatedRequest extends Request {
-  user?: User;
-}
-
-export function authenticateOptional(
+export async function authenticateOptional(
   req: AuthenticatedRequest,
   _res: Response,
   next: NextFunction
-): void {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    const user = verifyToken(token);
+): Promise<void> {
+  const token = extractBearerToken(req);
+  if (token) {
+    const user = await verifySupabaseToken(token);
     if (user) {
       req.user = user;
+      req.accessToken = token;
     }
   }
   next();
 }
 
 export function requireRole(allowedRoles: UserRole[]) {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  return async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    const token = extractBearerToken(req);
+    if (!token) {
       res.status(401).json({ detail: 'Authentication required' });
       return;
     }
-    const token = authHeader.slice(7).trim();
-    const user = verifyToken(token);
+    const user = await verifySupabaseToken(token);
     if (!user) {
       res.status(401).json({ detail: 'Invalid or expired authentication token' });
       return;
@@ -137,6 +141,7 @@ export function requireRole(allowedRoles: UserRole[]) {
       return;
     }
     req.user = user;
+    req.accessToken = token;
     next();
   };
 }
